@@ -13,7 +13,9 @@
 - **稳健适配评分与 OOD 拒识**（`test_fit_calibrator`）：单趟 Welford 在线均值/方差归一化防止零方差与大偏置相消，保证单条与拼批推理结果严格一致，并对超界频段或畸变工况触发 OOD 拒识。
 - **世代快照控制与配置广播失效**（`chamber_gen_vault`）：SQLite WAL `BEGIN IMMEDIATE` 乐观锁版本提交与回滚，配置变更时通过 `config_hash` 广播失效下游索引、搜索与台账缓存。
 - **凭证台账与原子导出**（`emc_publish_ledger`）：记录发布、撤排、回滚凭证序列并通过临时文件加 `os.replace` 原子导出 JSON 凭证包。
-- **离线检索评测**（`emc_search_eval`）：计算 Recall@K 与 NDCG@K，显式区分零相关集、空命中集与全零增益边界。
+- **离线检索评测**（`emc_search_eval`）：计算 Recall@K 与 NDCG@K，显式区分零相关集、空命中集与全零增益边界；离线评测的频段别名召回与在线查询路径严格一致。
+- **整车全频段排期规划与档期回执**（`vehicle_band_planner`）：从在位暗室倒排索引检索候选，对单舱先测（早开工、缺测频段）与拆舱补齐（全频段覆盖、计入整车转场时间）两种方案建模比较，结合可用档期窗口与缺测影响给出推荐；分布外（OOD）请求直接拒识、不进入可用排序；回执写清各舱承担频段与校准结论（含校准基线版本）。
+- **校准基线版本化**：校准基线以 `G{世代}:{config_hash}` 标记，索引/配置变更经世代广播即时失效，每次查询与排期均按当前版本评分。
 
 ## 目录结构
 
@@ -36,6 +38,9 @@ PYTHONPATH=src python3 -m anechoic_lab_index.cli demo --json
 
 # 运行脏数据、功放故障撤排与世代回滚演示
 PYTHONPATH=src python3 -m anechoic_lab_index.cli degraded --json
+
+# 整车全频段测试排期：输出单舱先测/拆舱补齐两方案与档期回执
+PYTHONPATH=src python3 -m anechoic_lab_index.cli plan --load-kg 2400 --window-start 480 --window-end 960 --json
 
 # 启动纯标准库 HTTP JSON 服务（默认 0.0.0.0:8000）
 PYTHONPATH=src python3 -m anechoic_lab_index.http_server --host 0.0.0.0 --port 8000

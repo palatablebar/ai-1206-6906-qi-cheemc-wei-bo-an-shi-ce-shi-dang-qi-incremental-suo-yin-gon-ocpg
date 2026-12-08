@@ -84,19 +84,37 @@ class TestFitCalibratorService:
         self.max_allowed_field_vm = max_allowed_field_vm
         self._accumulator = WelfordAccumulator(dims=dims, eps=eps)
         self._locked_stats: WelfordFeatureStats | None = None
+        self._baseline_version: str | None = None
         # Default feature weights: +quiet_zone, +shield_db, +max_field, -vswr, +max_load
         self.feature_weights: tuple[float, ...] = (0.25, 0.30, 0.25, -0.15, 0.20)
 
-    def fit_baseline(self, vectors: Iterable[Sequence[float]]) -> WelfordFeatureStats:
+    @property
+    def baseline_version(self) -> str | None:
+        """Version tag (e.g. 'G3:abc123...') of the baseline the next score would use."""
+        return self._baseline_version
+
+    def fit_baseline(
+        self,
+        vectors: Iterable[Sequence[float]],
+        version: str | None = None,
+    ) -> WelfordFeatureStats:
         self._accumulator = WelfordAccumulator(dims=self.dims, eps=self.eps)
         self._accumulator.update_many(vectors)
         self._locked_stats = self._accumulator.snapshot()
+        self._baseline_version = version
         return self._locked_stats
+
+    def invalidate_baseline(self) -> None:
+        """Immediately invalidate the locked baseline after an index/config update."""
+        self._accumulator = WelfordAccumulator(dims=self.dims, eps=self.eps)
+        self._locked_stats = None
+        self._baseline_version = None
 
     def lock_stats(self, stats: WelfordFeatureStats) -> None:
         if len(stats.means) != self.dims or len(stats.stds) != self.dims:
             raise ValueError("Stats dimensionality mismatch")
         self._locked_stats = stats
+        self._baseline_version = None
 
     def get_stats(self) -> WelfordFeatureStats:
         if self._locked_stats is not None:

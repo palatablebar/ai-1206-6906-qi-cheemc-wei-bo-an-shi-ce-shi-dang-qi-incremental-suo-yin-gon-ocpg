@@ -18,6 +18,7 @@
 | `chamber_gen_vault` | 世代指针推进/回退、SQLite WAL 乐观锁提交与配置哈希广播失效 | `CLI rollback` / `POST /api/vault/commit` | `src/anechoic_lab_index/chamber_gen_vault/service.py` | `tests/test_chamber_gen_vault.py` |
 | `emc_publish_ledger` | 发布/撤排/回滚凭证台账记录与 `os.replace` 原子 JSON 导出 | `GET /api/ledger/receipts` / `POST /api/ledger/export` | `src/anechoic_lab_index/emc_publish_ledger/service.py` | `tests/test_emc_publish_ledger.py` |
 | `emc_search_eval` | Recall@K / NDCG@K 离线评测与零相关集/空命中除零安全处理 | `CLI eval` / `POST /api/eval/run` | `src/anechoic_lab_index/emc_search_eval/service.py` | `tests/test_emc_search_eval.py` |
+| `vehicle_band_planner` | 整车全频段单舱/拆舱双方案排期、档期与缺测影响权衡推荐、OOD 拒识与档期回执 | `CLI plan` / `POST /api/plan/vehicle` | `src/anechoic_lab_index/vehicle_band_planner/service.py` | `tests/test_vehicle_band_planner.py` |
 
 ## 3. 关键边界条件与防错设计
 
@@ -31,6 +32,9 @@
 | 动态拼批填充污染单条得分 | 批内统计或填充行改变目标暗室的适配分 | 推理阶段锁定校准基线统计量并按有效掩码逐条独立计算 | `src/anechoic_lab_index/test_fit_calibrator/service.py` | `tests/test_test_fit_calibrator.py::TestTestFitCalibrator::test_batch_invariance_with_padding` |
 | 配置变更后沿用旧索引与台账缓存 | 策略更新后仍返回陈旧世代位图、搜索计划或台账摘要 | 世代与策略变更时计算 SHA-256 `config_hash` 并广播失效三个下游模块缓存 | `src/anechoic_lab_index/chamber_gen_vault/service.py` | `tests/test_chamber_gen_vault.py::TestChamberGenVault::test_config_hash_broadcast_invalidation` |
 | 查询无相关暗室或检索返回空集 | `Recall@K` 与 `NDCG@K` 计算出现 `0/0` 异常中断 | 显式区分零相关集、空命中与全零增益状态码，安全返回 `0.0` 并计入空桶统计 | `src/anechoic_lab_index/emc_search_eval/service.py` | `tests/test_emc_search_eval.py::TestEmcSearchEval::test_zero_division_empty_relevant_and_empty_hits` |
+| 分布外整车排期请求混入可用排序 | 77GHz 等越界频段或非法场强请求产出误导性档期建议 | 请求级 OOD 拒识（复用校准器原因码），`plans` 置空；校准 OOD 候选舱同步剔除并记入回执 | `src/anechoic_lab_index/vehicle_band_planner/service.py` | `tests/test_vehicle_band_planner.py::TestVehicleBandPlanner::test_ood_request_never_enters_available_ranking` |
+| 索引更新后沿用旧校准基线评分 | 新世代暗室特征分布变化后旧基线评分失真 | 基线以 `G{世代}:{config_hash}` 版本化，世代广播即时失效，每次查询/排期前校验并按当前版本重建 | `src/anechoic_lab_index/scheduler.py`、`src/anechoic_lab_index/test_fit_calibrator/service.py` | `tests/test_vehicle_band_planner.py::TestVehicleBandPlanner::test_baseline_invalidated_immediately_and_rescored_per_current_version` |
+| 离线评测与在线检索别名解析不一致 | 同一别名查询线上线下召回不同，评测指标失真 | 离线评测与在线查询共用同一 `BandAliasResolver` 代表元归并路径 | `src/anechoic_lab_index/scheduler.py` | `tests/test_vehicle_band_planner.py::TestVehicleBandPlanner::test_offline_eval_alias_recall_matches_online` |
 
 ## 4. 核心一致性与工程不变式
 

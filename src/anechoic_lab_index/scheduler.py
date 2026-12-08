@@ -17,6 +17,8 @@ from .emc_delta_stream.service import BandAliasResolver, EmcDeltaStreamService
 from .emc_publish_ledger.service import EmcPublishLedgerService
 from .emc_search_eval.service import EmcSearchEvalService
 from .test_fit_calibrator.service import TestFitCalibratorService
+from .vehicle_band_planner.contracts import VehicleFullBandRequest
+from .vehicle_band_planner.service import VehicleBandPlannerService
 from .wal_store import SQLiteWalStore
 
 
@@ -70,6 +72,12 @@ class AnechoicLabOrchestrator:
             },
         )
         self.evaluator = EmcSearchEvalService(default_k=5)
+        self.planner = VehicleBandPlannerService(
+            revoker_service=self.revoker_service,
+            calibrator=self.calibrator,
+        )
+        # Index/config updates must invalidate the old calibration baseline immediately.
+        self.vault.register_invalidation_listener(lambda _new_hash: self.calibrator.invalidate_baseline())
         self._active_segment: BitmapSegment | None = None
         self._bootstrap_if_empty()
 
@@ -118,6 +126,10 @@ class AnechoicLabOrchestrator:
                 self._active_segment = seg
                 self._recalibrate_from_segment(seg)
 
+    @staticmethod
+    def _baseline_version_for(segment: BitmapSegment) -> str:
+        return f"G{segment.generation}:{segment.config_hash}"
+
     def _recalibrate_from_segment(self, segment: BitmapSegment) -> None:
         vectors: list[tuple[float, float, float, float, float]] = []
         for rec in segment.chambers.values():
@@ -126,7 +138,17 @@ class AnechoicLabOrchestrator:
                     (rec.quiet_zone_m, rec.shield_db, rec.max_field_vm, rec.vswr, rec.max_load_kg)
                 )
         if vectors:
-            self.calibrator.fit_baseline(vectors)
+            self.calibrator.fit_baseline(vectors, version=self._baseline_version_for(segment))
+        else:
+            self.calibrator.invalidate_baseline()
+
+    def _ensure_current_baseline(self) -> str:
+        """Every query is scored against the current generation's baseline, never a stale one."""
+        segment = self.active_segment
+        version = self._baseline_version_for(segment)
+        if self.calibrator.baseline_version != version:
+            self._recalibrate_from_segment(segment)
+        return version
 
     @property
     def active_segment(self) -> BitmapSegment:
@@ -215,6 +237,7 @@ class AnechoicLabOrchestrator:
         }
 
     def query_and_calibrate(self, query_dict: dict[str, Any]) -> dict[str, Any]:
+        baseline_version = self._ensure_current_baseline()
         vec = tuple(float(x) for x in query_dict.get("target_vector", [3.0, 105.0, 160.0, 1.25, 2500.0]))
         if len(vec) != 5:
             vec = (3.0, 105.0, 160.0, 1.25, 2500.0)
@@ -244,7 +267,39 @@ class AnechoicLabOrchestrator:
         return {
             "search": search_res.to_dict(),
             "calibrated_scores": [item.to_dict() for item in calibrated],
+            "baseline_version": baseline_version,
         }
+
+    def plan_vehicle_full_band_test(self, request_dict: dict[str, Any]) -> dict[str, Any]:
+        """Retrieve chambers from the live index and emit a full-band schedule receipt (档期回执)."""
+        baseline_version = self._ensure_current_baseline()
+        resolved_bands = tuple(
+            self.resolver.resolve(b) or str(b) for b in request_dict.get("required_bands", [])
+        )
+        request = VehicleFullBandRequest(
+            request_id=str(request_dict.get("request_id", "REQ-VEHICLE")),
+            required_bands=resolved_bands,
+            min_freq_mhz=float(request_dict.get("min_freq_mhz", 26.0)),
+            max_freq_mhz=float(request_dict.get("max_freq_mhz", 40000.0)),
+            vehicle_load_kg=float(
+                request_dict.get("vehicle_load_kg", request_dict.get("required_load_kg", 0.0))
+            ),
+            min_field_vm=float(request_dict.get("min_field_vm", 150.0)),
+            window_start=(
+                int(request_dict["window_start"])
+                if request_dict.get("window_start") is not None
+                else None
+            ),
+            window_end=(
+                int(request_dict["window_end"])
+                if request_dict.get("window_end") is not None
+                else None
+            ),
+            transfer_minutes=int(request_dict.get("transfer_minutes", 60)),
+            top_k=int(request_dict.get("top_k", 8)),
+        )
+        receipt = self.planner.plan(self.active_segment, request, baseline_version=baseline_version)
+        return receipt.to_dict()
 
     def rollback_generation(
         self,
@@ -281,7 +336,10 @@ class AnechoicLabOrchestrator:
             vec = tuple(float(x) for x in q.get("target_vector", [3.0, 105.0, 160.0, 1.25, 2500.0]))
             query = ChamberSearchQuery(
                 query_id=qid,
-                required_bands=tuple(q.get("required_bands", [])),
+                # Offline eval must resolve band aliases exactly like the online query path.
+                required_bands=tuple(
+                    self.resolver.resolve(b) or str(b) for b in q.get("required_bands", [])
+                ),
                 min_freq_mhz=float(q.get("min_freq_mhz", 26.0)),
                 max_freq_mhz=float(q.get("max_freq_mhz", 40000.0)),
                 required_load_kg=float(q.get("required_load_kg", 0.0)),
@@ -306,6 +364,16 @@ class AnechoicLabOrchestrator:
         primary_query = (eval_doc.get("queries") or [{}])[0]
         search_out = self.query_and_calibrate(primary_query)
         eval_out = self.evaluate_sample_queries(eval_doc.get("queries", []), k=5)
+        vehicle_plan_out = self.plan_vehicle_full_band_test(
+            {
+                "request_id": "REQ-DEMO-FULLBAND",
+                "vehicle_load_kg": 2400.0,
+                "min_field_vm": 150.0,
+                "window_start": 480,
+                "window_end": 960,
+                "transfer_minutes": 60,
+            }
+        )
         export_out = self.ledger_service.export_snapshot_json(self.export_dir / "demo_ledger.json").to_dict()
         return {
             "mode": "demo",
@@ -313,6 +381,7 @@ class AnechoicLabOrchestrator:
             "publish": publish_out,
             "query_result": search_out,
             "offline_eval": eval_out,
+            "vehicle_full_band_plan": vehicle_plan_out,
             "ledger_export": export_out,
         }
 

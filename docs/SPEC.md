@@ -34,7 +34,14 @@
 8. **`emc_search_eval`**：计算 `Recall@K` 与 `NDCG@K`：
    - 当查询相关集合为空时，返回 `Recall@K = 0.0`、`NDCG@K = 0.0` 并标记状态 `EMPTY_RELEVANT`；
    - 当检索命中列表为空时，标记 `EMPTY_RETRIEVED` 并返回 `0.0`；
-   - 当理想排序收益 `IDCG@K == 0` 时，标记 `ALL_ZERO_GAINS` 并返回 `0.0`。
+   - 当理想排序收益 `IDCG@K == 0` 时，标记 `ALL_ZERO_GAINS` 并返回 `0.0`；
+   - 离线评测的 `required_bands` 必须经与在线查询相同的别名代表元归并后再检索，保证离线索引召回与线上一致。
+9. **`vehicle_band_planner`**：接收 `VehicleFullBandRequest(request_id, required_bands, min/max_freq_mhz, vehicle_load_kg, min_field_vm, window_start, window_end, transfer_minutes, top_k)`，`required_bands` 为空时默认 12 个标准子频段（全频段）；输出 `ScheduleReceipt(receipt_id, generation, config_hash, baseline_version, status, recommended_plan_id, plans, excluded_chambers)`。
+   - **双方案建模**：`PLAN-A`（`SINGLE_CHAMBER_EARLIEST`，单舱先测，按覆盖频段数、最早开工档期、校准分确定性选舱，缺测频段计入 `missing_impact`）与 `PLAN-B`（`MULTI_CHAMBER_FULL_COVERAGE`，贪心集合覆盖链式排期，相邻舱段间计入 `transfer_minutes` 整车转场时间）。
+   - **推荐规则**：单舱全覆盖时推荐 `PLAN-A`；否则若拆舱方案可行且完工不超出 `window_end`（或单舱同样超窗）则推荐 `PLAN-B`；拆舱超窗而单舱可在窗内完工、或拆舱不可行时推荐 `PLAN-A` 并将缺测频段写入回执。
+   - **OOD 拒识**：请求频段越界或需求场强非法时返回 `status=OOD_REJECTED` 且 `plans` 为空，分布外请求不得进入可用排序；校准 OOD 的候选舱同样剔除并记入 `excluded_chambers`。
+   - **回执要素**：每个 `ChamberAssignment` 写清该舱承担的 `covered_bands`、档期 `[slot_start, slot_end)` 与校准结论（`fit_score`、`calibrated_prob`、`reason_code`、`baseline_version`）。
+   - **基线版本化**：校准基线版本为 `G{generation}:{config_hash}`；索引更新后经世代广播即时失效，每次查询/排期按当前版本评分。
 
 ## 3. 退化与错误原因码表
 
@@ -50,3 +57,7 @@
 | `STALE_GENERATION` | `chamber_gen_vault` | 提交或回滚传入的 `expected_generation` 落后于当前生效世代 |
 | `ROLLBACK_TARGET_NOT_FOUND` | `chamber_gen_vault` | 回滚目标世代不存在或已被清理 |
 | `EMPTY_RELEVANT` / `EMPTY_RETRIEVED` | `emc_search_eval` | 评测查询无相关暗室或检索结果集为空 |
+| `OOD_REJECTED` | `vehicle_band_planner` | 整车排期请求频段/场强分布外，不进入可用排序 |
+| `NO_ELIGIBLE_CHAMBER` | `vehicle_band_planner` | 当前索引内无满足载重/场强/档期条件的可用暗室 |
+| `LOAD_CAPACITY_INSUFFICIENT` / `FIELD_STRENGTH_INSUFFICIENT` | `vehicle_band_planner` | 暗室转台载重或场强能力低于整车需求，剔除出候选 |
+| `NO_SCHEDULABLE_SLOT` | `vehicle_band_planner` | 请求窗口起点之后无故障未撤排的可用档期 |

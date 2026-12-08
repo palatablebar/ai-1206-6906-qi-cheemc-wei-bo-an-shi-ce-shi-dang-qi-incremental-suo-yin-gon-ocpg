@@ -22,6 +22,7 @@ API_ROUTES: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/bitmap/build", "summary": "Rebuild segment bitmap and query bitmask"},
     {"method": "POST", "path": "/api/revoker/apply", "summary": "Apply PA fault tombstones and publish"},
     {"method": "POST", "path": "/api/search/query", "summary": "Multi-channel RRF chamber search + calibration"},
+    {"method": "POST", "path": "/api/plan/vehicle", "summary": "Full-vehicle full-band schedule plan + receipt"},
     {"method": "POST", "path": "/api/calibrator/score", "summary": "Run Welford batch-invariant fit scoring"},
     {"method": "POST", "path": "/api/vault/commit", "summary": "Commit snapshot with expected_generation lock"},
     {"method": "POST", "path": "/api/vault/rollback", "summary": "Rollback generation pointer to target snapshot"},
@@ -122,6 +123,11 @@ class AnechoicHttpHandler(BaseHTTPRequestHandler):
 
             if path == "/api/search/query":
                 result = self.orchestrator.query_and_calibrate(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if path == "/api/plan/vehicle":
+                result = self.orchestrator.plan_vehicle_full_band_test(body)
                 self._send_json(HTTPStatus.OK, result)
                 return
 

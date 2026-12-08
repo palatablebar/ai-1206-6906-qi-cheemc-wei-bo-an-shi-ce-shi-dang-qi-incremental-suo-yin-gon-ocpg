@@ -79,6 +79,17 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--k", type=int, default=5)
     p_eval.add_argument("--json", action="store_true")
 
+    p_plan = sub.add_parser("plan", help="Plan full-vehicle full-band test and emit schedule receipt")
+    p_plan.add_argument("--band", action="append", default=[], help="Required canonical/alias band (default: all 12)")
+    p_plan.add_argument("--min-freq", type=float, default=26.0)
+    p_plan.add_argument("--max-freq", type=float, default=40000.0)
+    p_plan.add_argument("--load-kg", type=float, default=2400.0, help="Vehicle test mass in kg")
+    p_plan.add_argument("--field-vm", type=float, default=150.0)
+    p_plan.add_argument("--window-start", type=int, default=None)
+    p_plan.add_argument("--window-end", type=int, default=None)
+    p_plan.add_argument("--transfer-min", type=int, default=60, help="Vehicle transfer minutes between chambers")
+    p_plan.add_argument("--json", action="store_true")
+
     p_srv = sub.add_parser("serve", help="Run HTTP JSON server")
     p_srv.add_argument("--host", default="0.0.0.0")
     p_srv.add_argument("--port", type=int, default=8000)
@@ -139,6 +150,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "eval":
         doc = json.loads(Path(args.file).read_text(encoding="utf-8"))
         res = orch.evaluate_sample_queries(queries_payload=doc.get("queries", []), k=args.k)
+        _print_output(res, as_json=args.json)
+        return 0
+
+    if args.command == "plan":
+        res = orch.plan_vehicle_full_band_test(
+            {
+                "request_id": "REQ-CLI",
+                "required_bands": args.band,
+                "min_freq_mhz": args.min_freq,
+                "max_freq_mhz": args.max_freq,
+                "vehicle_load_kg": args.load_kg,
+                "min_field_vm": args.field_vm,
+                "window_start": args.window_start,
+                "window_end": args.window_end,
+                "transfer_minutes": args.transfer_min,
+            }
+        )
         _print_output(res, as_json=args.json)
         return 0
 

@@ -124,6 +124,98 @@ class TestEndToEnd(unittest.TestCase):
             self.assertEqual(json.loads(buf_demo.getvalue())["mode"], "demo")
             self.assertEqual(json.loads(buf_deg.getvalue())["mode"], "degraded")
 
+    def test_demo_includes_vehicle_full_band_plan_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            orch = AnechoicLabOrchestrator(
+                db_path=Path(tmp) / "demo_plan.sqlite",
+                export_dir=Path(tmp) / "exports",
+            )
+            out = orch.run_demo()
+            receipt = out["vehicle_full_band_plan"]
+            self.assertEqual(receipt["status"], "OK")
+            self.assertTrue(receipt["receipt_id"].startswith("SCHED-G"))
+            self.assertEqual(receipt["recommended_plan_id"], "PLAN-B")
+            self.assertEqual(len(receipt["required_bands"]), 12)
+            for plan in receipt["plans"]:
+                for assignment in plan["assignments"]:
+                    self.assertTrue(assignment["covered_bands"])
+                    self.assertEqual(
+                        assignment["calibration"]["baseline_version"],
+                        receipt["baseline_version"],
+                    )
+
+    def test_http_plan_vehicle_route_returns_schedule_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            orch = AnechoicLabOrchestrator(
+                db_path=Path(tmp) / "http_plan.sqlite",
+                export_dir=Path(tmp) / "exports",
+            )
+            srv = create_http_server(host="127.0.0.1", port=0, orchestrator=orch)
+            port = srv.server_address[1]
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/plan/vehicle",
+                    data=json.dumps(
+                        {
+                            "request_id": "REQ-HTTP",
+                            "vehicle_load_kg": 2400.0,
+                            "min_field_vm": 150.0,
+                            "window_start": 480,
+                            "window_end": 960,
+                            "transfer_minutes": 60,
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    receipt = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(receipt["status"], "OK")
+                self.assertEqual(receipt["recommended_plan_id"], "PLAN-B")
+                self.assertEqual(receipt["plans"][1]["coverage_ratio"], 1.0)
+
+                ood_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/plan/vehicle",
+                    data=json.dumps(
+                        {"request_id": "REQ-OOD", "min_freq_mhz": 77000.0, "max_freq_mhz": 81000.0}
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(ood_req, timeout=3) as resp:
+                    ood_receipt = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(ood_receipt["status"], "OOD_REJECTED")
+                self.assertEqual(ood_receipt["plans"], [])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_cli_plan_exit_zero_and_recommends_split(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "cli_plan.sqlite")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main(
+                    [
+                        "--db-path",
+                        db,
+                        "plan",
+                        "--load-kg",
+                        "2400",
+                        "--window-start",
+                        "480",
+                        "--window-end",
+                        "960",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            receipt = json.loads(buf.getvalue())
+            self.assertEqual(receipt["status"], "OK")
+            self.assertEqual(receipt["recommended_plan_id"], "PLAN-B")
+
     def test_wal_persists_rollback_across_orchestrator_restarts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "persist.sqlite"
